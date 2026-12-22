@@ -2,6 +2,8 @@
 //
 // Paste a dedicated Codex OAuth refresh token once. After the first successful
 // run, Scriptable Keychain owns the rotated access/refresh token pair.
+// If you later replace INITIAL_REFRESH_TOKEN with a new token, this script
+// detects the change and resets the stored Keychain pair automatically.
 
 const INITIAL_REFRESH_TOKEN = "PASTE_REFRESH_TOKEN_HERE";
 
@@ -17,6 +19,7 @@ const LUNA_YELLOW = new Color("#FFD240");
 const KEY_ACCESS_TOKEN = "codex-usage-widget.access-token";
 const KEY_REFRESH_TOKEN = "codex-usage-widget.refresh-token";
 const KEY_ACCOUNT_ID = "codex-usage-widget.account-id";
+const KEY_INITIAL_SEED = "codex-usage-widget.initial-refresh-seed";
 
 let widget;
 
@@ -84,10 +87,54 @@ Script.complete();
 // Credentials
 // -----------------------------------------------------------------------------
 
+function hasInitialRefreshToken() {
+  return Boolean(
+    INITIAL_REFRESH_TOKEN &&
+      INITIAL_REFRESH_TOKEN !== "PASTE_REFRESH_TOKEN_HERE"
+  );
+}
+
+function getTokenSeed(token) {
+  // Store only a short non-reversible marker so we can detect when the user
+  // pastes a new INITIAL_REFRESH_TOKEN without keeping a duplicate secret.
+  let hash = 2166136261;
+  for (let i = 0; i < token.length; i++) {
+    hash ^= token.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `${token.length}:${(hash >>> 0).toString(16)}`;
+}
+
+function clearCredentials() {
+  if (Keychain.contains(KEY_ACCESS_TOKEN)) Keychain.remove(KEY_ACCESS_TOKEN);
+  if (Keychain.contains(KEY_REFRESH_TOKEN)) Keychain.remove(KEY_REFRESH_TOKEN);
+  if (Keychain.contains(KEY_ACCOUNT_ID)) Keychain.remove(KEY_ACCOUNT_ID);
+}
+
 function loadCredentials() {
   let accessToken = "";
   let refreshToken = "";
   let accountId = "";
+
+  // If the user pasted a different INITIAL_REFRESH_TOKEN, reset Keychain once
+  // so old/revoked tokens stored in Keychain don't keep failing forever.
+  if (hasInitialRefreshToken()) {
+    const currentSeed = getTokenSeed(INITIAL_REFRESH_TOKEN);
+    const savedSeed = Keychain.contains(KEY_INITIAL_SEED)
+      ? Keychain.get(KEY_INITIAL_SEED)
+      : "";
+
+    if (currentSeed !== savedSeed) {
+      clearCredentials();
+      Keychain.set(KEY_REFRESH_TOKEN, INITIAL_REFRESH_TOKEN);
+      Keychain.set(KEY_INITIAL_SEED, currentSeed);
+      return {
+        accessToken: "",
+        refreshToken: INITIAL_REFRESH_TOKEN,
+        accountId: "",
+      };
+    }
+  }
 
   if (Keychain.contains(KEY_ACCESS_TOKEN)) {
     accessToken = Keychain.get(KEY_ACCESS_TOKEN);
@@ -95,12 +142,10 @@ function loadCredentials() {
 
   if (Keychain.contains(KEY_REFRESH_TOKEN)) {
     refreshToken = Keychain.get(KEY_REFRESH_TOKEN);
-  } else if (
-    INITIAL_REFRESH_TOKEN &&
-    INITIAL_REFRESH_TOKEN !== "PASTE_REFRESH_TOKEN_HERE"
-  ) {
+  } else if (hasInitialRefreshToken()) {
     refreshToken = INITIAL_REFRESH_TOKEN;
     Keychain.set(KEY_REFRESH_TOKEN, refreshToken);
+    Keychain.set(KEY_INITIAL_SEED, getTokenSeed(refreshToken));
   }
 
   if (Keychain.contains(KEY_ACCOUNT_ID)) {
@@ -155,7 +200,7 @@ async function refreshCredentials(credentials) {
       json?.error?.message ||
       json?.error?.code ||
       json?.error ||
-      body;
+      String(body).slice(0, 240);
 
     throw new Error(`Token refresh failed (${status}): ${message}`);
   }
@@ -165,7 +210,7 @@ async function refreshCredentials(credentials) {
   const accountId =
     extractAccountId(accessToken) || credentials.accountId || "";
 
-  // Refresh tokens can rotate. Persist the newest one immediately.
+  // Refresh tokens rotate. Persist the newest one immediately.
   saveCredentials(accessToken, refreshToken);
   saveAccountId(accountId);
 
@@ -190,7 +235,7 @@ async function fetchUsage(accessToken, accountId) {
   const status = req.response?.statusCode;
 
   if (status !== 200) {
-    let detail = body;
+    let detail = String(body).slice(0, 240);
 
     try {
       const json = JSON.parse(body);
@@ -198,7 +243,7 @@ async function fetchUsage(accessToken, accountId) {
         json?.detail ||
         json?.error?.message ||
         json?.error?.code ||
-        body;
+        detail;
     } catch (_) {}
 
     const error = new Error(`Usage API ${status}: ${detail}`);
@@ -626,18 +671,18 @@ function createErrorWidget(error) {
     new Color("#FFFFFF")
   );
 
-  widget.addSpacer(10);
+  widget.addSpacer(8);
 
   const failed = widget.addText("Unable to load");
   failed.font = Font.semiboldSystemFont(12);
   failed.textColor = new Color("#FF453A");
 
-  widget.addSpacer(5);
+  widget.addSpacer(4);
 
   const message = widget.addText(String(error.message || error));
-  message.font = Font.systemFont(9);
+  message.font = Font.systemFont(8);
   message.textColor = new Color("#8E8E93");
-  message.lineLimit = 5;
+  message.lineLimit = 8;
 
   return widget;
 }
